@@ -277,6 +277,26 @@ header{padding:0 14px;gap:14px}
 .card.hmap .q,.card.htrend .q{text-shadow:0 1px 3px rgba(3,8,15,.95),0 0 12px rgba(3,8,15,.8)}
 .card.hmap .q span,.card.htrend .q span{max-width:330px}
 
+/* 卡头右侧的关键数字（对齐 deed 的「2025 合计 91.90 万公顷」那种大字号） */
+.qstat{position:absolute;right:36px;top:5px;z-index:3;pointer-events:none;white-space:nowrap;
+  display:flex;align-items:baseline;gap:6px;font-size:11px;color:#8ba2bd}
+.qstat b{font-size:22px;font-weight:800;color:#eaf6ff;letter-spacing:-.5px;
+  font-variant-numeric:tabular-nums;text-shadow:0 1px 4px rgba(3,8,15,.9)}
+.qstat i{font-style:normal;font-size:10.5px;color:#8ba2bd}
+.qstat s{text-decoration:none;font-size:11px;color:#6b8199;font-weight:600}
+.qstat em{font-style:normal;font-size:11px;font-weight:700;color:#7bf0c4;
+  background:rgba(53,224,161,.12);border:1px solid rgba(53,224,161,.32);border-radius:6px;padding:1.5px 6px}
+.qstat em.down{color:#ff9d9d;background:rgba(255,120,120,.1);border-color:rgba(255,120,120,.3)}
+.card.hcmp .q,.card.hregion .q{max-width:calc(100% - 250px)}
+@media (max-width:1440px){
+  .qstat b{font-size:19px}
+  .qstat i{font-size:9.5px}
+  .qstat s{font-size:10px}
+  .qstat em{font-size:10px;padding:1px 5px}
+  .card.hcmp .q,.card.hregion .q{max-width:calc(100% - 210px)}
+}
+
+
 /* ---------- 结论卡片（专题入口） ---------- */
 .topics{display:grid;grid-template-columns:repeat(5,1fr);gap:9px}
 .topic{position:relative;border:1px solid var(--line);border-radius:var(--r);padding:9px 11px;cursor:pointer;
@@ -387,16 +407,19 @@ header{padding:0 14px;gap:14px}
       </div>
       <div class="card htrend" data-chart="o1">
         <div class="q">全国园林绿化 45 年（1981—2025）<span>可切三个指标　·　2006 年原始值缺失，折线留白不插值</span></div>
+        <div class="qstat" data-qstat></div>
         <div class="card-acts"><button data-expand>⤢</button></div>
         <div class="card-body"></div>
       </div>
       <div class="card hcmp" data-chart="hc">
         <div class="q">城市比较：绿地率 × 人均，一城一图元<span>悬停点亮所属省与大区　点城市看画像</span></div>
+        <div class="qstat" data-qstat></div>
         <div class="card-acts"><button data-expand>⤢</button></div>
         <div class="card-body"></div>
       </div>
       <div class="card hregion" data-chart="hr">
         <div class="q">区域变化：七大区绿量，2020 基线 vs 当年<span>点击锁定大区，地图与散点同步　·　放射长度＝面积，内圈＝基期</span></div>
+        <div class="qstat" data-qstat></div>
         <div class="card-acts"><button data-expand>⤢</button></div>
         <div class="card-body"></div>
       </div>
@@ -577,6 +600,9 @@ const state = {
   mapMetric: "perCapita",  // 主屏地图着色指标
   playing: false,
   hrPlaying: false,     // 主屏「区域变化」的 6 年播放
+  o1Playing: false,     // 主屏「全国趋势」播放（1981→2019 快扫 + 2020→2025 逐年）
+  o1Stage: null,        // 'scan' | 'year'
+  hcView: "core",       // 城市比较视野：core=0—40 线性；all=全量对数
   regionFocus: null,    // 下钻某省时自动聚焦的大区
   trendMetric: "perCapita",
   showMA: true,
@@ -734,6 +760,14 @@ function spotlightCity(city, on) {
       this.__r0 = null;
     }
   });
+}
+
+// 卡头右侧的大号数字（主屏 o1 / hc / hr 各一个槽位，专题面板里自动跳过）
+function setQstat(svg, html) {
+  const node = svg && svg.node ? svg.node() : svg;
+  const card = node && node.closest ? node.closest(".card") : null;
+  const el = card && card.querySelector("[data-qstat]");
+  if (el) el.innerHTML = html || "";
 }
 
 function redrawChart(id) {
@@ -1168,6 +1202,8 @@ const TREND_METRICS = {
 if (!state.trendMetric) state.trendMetric = "perCapita";
 
 let trendTimer = null;
+let yearTimer = null;   // 2020→2025 逐年联动（setTimeout 链，重绘不会打断）
+let hrTimer = null;     // 区域变化 6 年播放
 
 /* ---------- O1 全国趋势（1981—2025，三指标可切） ---------- */
 chart("o1", {
@@ -1258,7 +1294,7 @@ chart("o1", {
     // 播放按钮
     const pb = g.append("g").style("cursor", "pointer").attr("transform", `translate(${iw - 56},${-24})`);
     const pr = pb.append("rect").attr("width", 56).attr("height", 17).attr("rx", 8.5).attr("fill", "rgba(12,24,38,.82)").attr("stroke", "#284a40");
-    pb.append("path").attr("d", "M9,4.6 L15,8.5 L9,12.4 Z").attr("fill", "#7bf0c4");
+    const picon = pb.append("path").attr("d", "M9,4.6 L15,8.5 L9,12.4 Z").attr("fill", "#7bf0c4");
     const ptxt = pb.append("text").attr("x", 20).attr("y", 11.6).attr("font-size", 8.6).attr("fill", "#8ff6cd").text("播放 45 年");
 
     // 悬停 / 播放共用一条竖线
@@ -1275,6 +1311,15 @@ chart("o1", {
       fdot.attr("cy", py);
       fval.attr("display", null).attr("x", Math.min(Math.max(px, 22), iw - 22)).attr("y", Math.max(py - 9, 9))
         .text(`${yr} · ${conf.f(d[conf.k])}`);
+      // 卡头数字跟着扫描/悬停走（deed 的做法）
+      setQstat(svg, `<s>${yr}</s><b>${conf.f(d[conf.k])}</b><i>${conf.unit}</i>`);
+    };
+
+    // 卡头回到「全局年份」口径
+    const resetQ = () => {
+      const d0 = NAT_BY_YEAR.get(state.year);
+      setQstat(svg, d0 && d0[conf.k] != null
+        ? `<s>${state.year}</s><b>${conf.f(d0[conf.k])}</b><i>${conf.unit}</i>` : "");
     };
 
     const hit = g.append("rect").attr("width", iw).attr("height", ih).attr("fill", "transparent");
@@ -1287,29 +1332,68 @@ chart("o1", {
         trow("公园绿地面积", d.parkGreenArea == null ? "—" : fmt(d.parkGreenArea / 10000, 2) + " 万公顷") +
         trow("建成区绿化覆盖率", d.greenCoverageRate == null ? "—" : fmt(d.greenCoverageRate, 1) + "%") +
         trow("建成区绿地率", d.greenRate == null ? "—" : fmt(d.greenRate, 1) + "%"), ev);
-    }).on("mouseleave", () => { if (!trendTimer) { focus.style("display", "none"); fval.attr("display", "none"); } hideTip(); })
+    }).on("mouseleave", () => { if (!trendTimer) { focus.style("display", "none"); fval.attr("display", "none"); resetQ(); } hideTip(); })
       .on("click", function (ev) {
         const yr = Math.round(x.invert(d3.pointer(ev, this)[0]));
         if (yr >= 2020 && yr <= LATEST) NX.setYear(yr);
       });
 
-    // 播放：竖线从 1981 扫到 2025
+    // 播放：1981→2019 快扫（由 draw 驱动，重绘不丢进度），随后 2020→2025 逐年联动「区域变化」
+    const stopTrend = () => {
+      state.o1Playing = false; state.o1Stage = null; state.o1ScanStart = null;
+      if (trendTimer) { trendTimer.stop(); trendTimer = null; }
+      if (yearTimer) { clearTimeout(yearTimer); yearTimer = null; }
+    };
     pb.on("click", () => {
-      if (trendTimer) { trendTimer.stop(); trendTimer = null; ptxt.text("播放 45 年"); return; }
-      ptxt.text("暂停");
-      let t0 = null;
-      const dur = 6000;
-      trendTimer = d3.timer(elapsed => {
-        if (t0 == null) t0 = elapsed;
-        const p = Math.min(1, (elapsed - t0) / dur);
-        const yr = Math.round(1981 + p * 44);
-        showAt(yr);
+      if (state.o1Playing) { stopTrend(); NX.refresh(); return; }
+      if (state.hrPlaying) { state.hrPlaying = false; if (hrTimer) { hrTimer.stop(); hrTimer = null; } }
+      state.o1Playing = true;
+      state.o1Stage = "scan";
+      state.o1ScanStart = d3.now();
+      ptxt.text("暂停").attr("fill", "#8ff6cd");
+      pb.attr("stroke", "#35e0a1").attr("fill", "rgba(53,224,161,.16)");
+      picon.attr("d", "M9.6,4.6 h2.2 v7.8 h-2.2 z M13.4,4.6 h2.2 v7.8 h-2.2 z");
+      NX.setYear(2020);   // 立刻把全局年份拉到起点，区域变化随之归位
+    });
+
+    if (state.o1Playing && state.o1Stage === "scan") {
+      const t0 = state.o1ScanStart || (state.o1ScanStart = d3.now());
+      ptxt.text("暂停").attr("fill", "#8ff6cd");
+      pb.attr("stroke", "#35e0a1").attr("fill", "rgba(53,224,161,.16)");
+      picon.attr("d", "M9.6,4.6 h2.2 v7.8 h-2.2 z M13.4,4.6 h2.2 v7.8 h-2.2 z");
+      trendTimer = d3.timer(() => {
+        const p = Math.min(1, (d3.now() - t0) / 4200);
+        showAt(Math.round(1981 + p * (2019 - 1981)));
         if (p >= 1) {
-          trendTimer.stop(); trendTimer = null; ptxt.text("播放 45 年");
-          setTimeout(() => { focus.style("display", "none"); fval.attr("display", "none"); }, 900);
+          trendTimer.stop(); trendTimer = null;
+          focus.style("display", "none"); fval.attr("display", "none");
+          state.o1Stage = "year";
+          NX.setYear(2020);
         }
       });
-    });
+    }
+
+    // 卡头：当年值（大字号），与顶部 KPI 同口径
+    const qd = NAT_BY_YEAR.get(state.year);
+    setQstat(svg, qd && qd[conf.k] != null
+      ? `<s>${state.year}</s><b>${conf.f(qd[conf.k])}</b><i>${conf.unit}</i>`
+      : "");
+
+    // 阶段 B：2020 → 2025 逐年推进，「区域变化」同步跟着走
+    if (state.o1Playing && state.o1Stage === "year") {
+      ptxt.text("暂停").attr("fill", "#8ff6cd");
+      pb.attr("stroke", "#35e0a1").attr("fill", "rgba(53,224,161,.16)");
+      picon.attr("d", "M9.6,4.6 h2.2 v7.8 h-2.2 z M13.4,4.6 h2.2 v7.8 h-2.2 z");
+      if (!yearTimer) {
+        yearTimer = setTimeout(() => {
+          yearTimer = null;
+          if (!state.o1Playing) return;
+          if (state.panel) { state.o1Playing = false; state.o1Stage = null; return; }
+          if (state.year >= 2025) { state.o1Playing = false; state.o1Stage = null; NX.refresh(); return; }
+          NX.setYear(Math.min(2025, (state.year || 2020) + 1));
+        }, 950);
+      }
+    }
   }
 });
 
@@ -1509,40 +1593,58 @@ chart("o4", {
 /* ---------- HC 城市比较：一城一图元（绿地率 × 人均，多通道编码） ---------- */
 chart("hc", {
   title: "城市比较：建成区绿地率 × 人均公园绿地（一城一图元）",
-  note: "每个城市是一个独立图元，同时编码四个通道：X 位置＝建成区绿地率（%），Y 位置＝人均公园绿地（m²/人，对数轴，避免极端值压扁主体），圆面积＝公园绿地面积，外环弧长＝建成区绿化覆盖率（满圈＝60%），颜色＝七大区。悬停高亮同省城市并在左上角报出该省与其所在大区；点击任意城市打开右侧城市画像；大区被锁定时其城市保持不透明、其余淡出。",
+  note: "每个城市是一个独立图元，同时编码四个通道：X 位置＝建成区绿地率（%），Y 位置＝人均公园绿地，圆面积＝公园绿地面积，外环弧长＝建成区绿化覆盖率（满圈＝60%），颜色＝七大区。默认视野纵轴裁到 0—40 m²（主体最清楚，超出者不画、但计入统计），点右上「视野」可切回全量对数轴。顶部胶囊直接筛七大区；悬停点亮同省城市并联动地图省份；点城市打开画像。",
   draw({ svg, w, h, state }) {
     const rows = rowsOf(state.year).filter(d => d.greenRate != null && d.perCapita != null && d.perCapita > 0);
-    const m = { l: 46, r: w < 720 ? 124 : 156, t: 30, b: 34 };
+    const m = { l: 46, r: w < 720 ? 124 : 156, t: 54, b: 44 };
     const iw = w - m.l - m.r, ih = h - m.t - m.b;
     const g = svg.append("g").attr("transform", `translate(${m.l},${m.t})`);
 
     const x = d3.scaleLinear().domain([20, 55]).range([0, iw]).nice();
     const pmin = d3.min(rows, d => d.perCapita), pmax = d3.max(rows, d => d.perCapita);
-    const y = d3.scaleLog().domain([Math.max(0.3, pmin * 0.7), pmax * 1.25]).range([ih, 0]).nice();
+    // 默认「核心视野」：纵轴裁到 0—40（绝大多数城市落在这里，散点摊得开）
+    // 切到全量视野时用对数轴，把 40 以上的少数高值城市收进来
+    const CORE_MAX = 40;
+    const useLog = state.hcView === "all";
+    const y = useLog
+      ? d3.scaleLog().domain([Math.max(0.3, pmin * 0.7), pmax * 1.25]).range([ih, 0]).nice()
+      : d3.scaleLinear().domain([0, CORE_MAX]).range([ih, 0]);
+    const inView = d => useLog || d.perCapita <= CORE_MAX;
+    const visRows = rows.filter(inView);
     const r = d3.scaleSqrt().domain([0, d3.max(rows, d => d.parkGreenArea) || 1]).range([1.4, 8.6]);
     const arc = d3.arc();
 
     gridY(g, y, iw, 4);
     axisBottom(g.append("g").attr("transform", `translate(0,${ih})`), x, { ticks: 6, format: d3.format("d") });
-    // y 轴对数刻度（人可读：1/3/10/30/100/300）
+    // y 轴刻度：线性 0/10/20/30/40；对数 1/3/10/30/100/300
     const yt = g.append("g");
-    [1, 3, 10, 30, 100, 300].filter(v => v >= y.domain()[0] && v <= y.domain()[1]).forEach(v => {
+    (useLog ? [1, 3, 10, 30, 100, 300] : [0, 10, 20, 30, 40]).filter(v => v >= y.domain()[0] && v <= y.domain()[1]).forEach(v => {
       yt.append("text").attr("x", -7).attr("y", y(v) + 3).attr("text-anchor", "end").attr("font-size", 8.5).attr("fill", "#7f93b5").text(v);
       yt.append("line").attr("x1", -3).attr("x2", 0).attr("y1", y(v)).attr("y2", y(v)).attr("stroke", "#2b3f57");
     });
     g.append("text").attr("transform", `translate(-36,${ih / 2}) rotate(-90)`).attr("text-anchor", "middle")
-      .attr("font-size", 8.5).attr("fill", "#7f93b5").text("人均公园绿地 m²/人（对数）");
-    g.append("text").attr("x", iw / 2).attr("y", ih + 26).attr("text-anchor", "middle").attr("font-size", 8.5).attr("fill", "#7f93b5").text("建成区绿地率（%）→");
+      .attr("font-size", 8.5).attr("fill", "#7f93b5").text(useLog ? "人均公园绿地 m²/人（对数）" : "人均公园绿地 m²/人");
+    g.append("text").attr("x", iw / 2).attr("y", ih + 24).attr("text-anchor", "middle").attr("font-size", 8.2).attr("fill", "#7f93b5").text("建成区绿地率（%）→");
 
-    // 参考线：全国人均与全国绿地率
+    // 参考线：全国加权人均（与顶部 KPI 同口径）＋ 右侧数值标签
     const natMed = d3.median(rows, d => d.perCapita);
-    g.append("line").attr("x1", 0).attr("x2", iw).attr("y1", y(natMed)).attr("y2", y(natMed))
-      .attr("stroke", "#3c5578").attr("stroke-dasharray", "4 4").attr("opacity", .8);
-    g.append("line").attr("x1", 0).attr("x2", 16).attr("y1", 4).attr("y2", 4)
-      .attr("stroke", "#3c5578").attr("stroke-dasharray", "4 4");
-    g.append("text").attr("x", 20).attr("y", 7).attr("text-anchor", "start")
-      .attr("font-size", 8.2).attr("fill", "#7f93ae")
-      .text(`虚线＝全国中位 ${fmt(natMed, 1)} m²/人`);
+    const natAvg = (NAT_BY_YEAR.get(state.year) || {}).perCapita;
+    const refV = natAvg != null ? natAvg : natMed;
+    // 全国绿地率参考（竖虚线），取当年城市中位
+    const natRate = d3.median(rows, d => d.greenRate);
+    g.append("line").attr("x1", x(natRate)).attr("x2", x(natRate)).attr("y1", 0).attr("y2", ih)
+      .attr("stroke", "#2f4459").attr("stroke-dasharray", "3 5").attr("opacity", .9);
+    g.append("text").attr("x", x(natRate) + 4).attr("y", 8).attr("font-size", 7.4).attr("fill", "#5f7896")
+      .text(`全国绿地率 ${fmt(natRate, 1)}%`);
+
+    g.append("line").attr("x1", 0).attr("x2", iw).attr("y1", y(refV)).attr("y2", y(refV))
+      .attr("stroke", "#3c5578").attr("stroke-dasharray", "4 4").attr("opacity", .85);
+    const rl = g.append("g").attr("transform", `translate(6,${y(refV) - 15})`).style("pointer-events", "none");
+    const rlab = rl.append("text").attr("x", 0).attr("y", 7).attr("font-size", 8.2).attr("fill", "#b9cde6")
+      .text(`全国人均 ${fmt(refV, 2)} m²/人`);
+    const lbw = 128;
+    rl.insert("rect", "text").attr("x", -6).attr("y", -4).attr("width", lbw).attr("height", 15).attr("rx", 3)
+      .attr("fill", "rgba(8,16,26,.82)").attr("stroke", "#2b4258");
 
     // 省 / 大区锁定＝真正的「选择」语义：未选中的城市不再悬停、不再出 tip、不再可点
     const selProv = state.province || null;
@@ -1550,7 +1652,7 @@ chart("hc", {
     const inSel = d => selProv ? d.province === selProv : (selReg ? d.region === selReg : true);
 
     // 图元（按面积从大到小，先画大的，避免小城市被压住）
-    const sorted = rows.slice().sort((a, b) => b.parkGreenArea - a.parkGreenArea);
+    const sorted = visRows.slice().sort((a, b) => b.parkGreenArea - a.parkGreenArea);
     const layer = g.append("g").attr("class", "hc-layer");
     const node = layer.selectAll("g.hnode").data(sorted, d => d.city).join("g")
       .attr("class", "hnode")
@@ -1568,9 +1670,9 @@ chart("hc", {
     node.append("circle")
       .attr("r", d => r(d.parkGreenArea))
       .attr("fill", d => REGION_COLOR[d.region] || "#4fdcb0")
-      .attr("fill-opacity", .55)
-      .attr("stroke", d => REGION_COLOR[d.region] || "#4fdcb0")
-      .attr("stroke-width", .9);
+      .attr("fill-opacity", .78)
+      .attr("stroke", "#08111c")
+      .attr("stroke-width", .6);
 
     // 省 / 大区锁定：选中的保持不透明，其余压暗并彻底退出交互
     node.attr("opacity", d => inSel(d) ? 1 : .09)
@@ -1592,7 +1694,8 @@ chart("hc", {
           if (selProv) return dd.province === selProv ? 1 : .05;
           return selReg && dd.region !== selReg ? .05 : .1;
         });
-        node.select("circle").attr("stroke-width", o => o.city === d.city ? 2.2 : .9);
+        node.select("circle").attr("stroke-width", o => o.city === d.city ? 2.2 : .7)
+          .attr("stroke", o => o.city === d.city ? "#ffffff" : "#08111c");
         info.text(`${d.city} · ${shortProv(d.province)} · ${d.region || "—"}`);
         nSel.text(`${shortProv(d.province)} 的城市共 ${rows.filter(o => o.province === sameP).length} 个`);
         NX.hoverProv(d.province);
@@ -1605,72 +1708,99 @@ chart("hc", {
       })
       .on("mouseout", function () {
         node.attr("opacity", o => inSel(o) ? 1 : .09);
-        node.select("circle").attr("stroke-width", .9);
+        node.select("circle").attr("stroke-width", .7).attr("stroke", "#08111c");
         info.text(""); nSel.text("");
         NX.hoverProv(null); hideTip();
       })
       .on("click", (ev, d) => { if (!inSel(d)) return; NX.selectCity(d.city); });
 
-    // 右上角图元说明卡（多通道编码怎么读）
-    // 筛选态提示：明确告诉你现在只筛了谁、一共多少城，点一下就能退出
-    if (selProv || selReg) {
-      const cnt = rows.filter(inSel).length;
-      const lab = `仅 ${selProv || selReg} · ${cnt} 城可交互`;
-      const tw = lab.length * 7.4 + 30;
-      const cp = g.append("g").attr("transform", `translate(${iw - tw},-17)`).style("cursor", "pointer")
-        .on("click", () => { selProv ? NX.clearProvince() : NX.clearRegion(); });
-      cp.append("rect").attr("width", tw).attr("height", 16).attr("rx", 8)
-        .attr("fill", "rgba(53,224,161,.14)").attr("stroke", "rgba(53,224,161,.45)");
-      cp.append("circle").attr("cx", 8).attr("cy", 8).attr("r", 2.4).attr("fill", "#7bf0c4");
-      cp.append("text").attr("x", 14).attr("y", 11).attr("font-size", 8).attr("fill", "#9ff7d2").text(lab);
-      cp.append("text").attr("x", tw - 7).attr("y", 11.4).attr("text-anchor", "end").attr("font-size", 9.4)
-        .attr("fill", "#7bf0c4").text("×");
-    }
+    // ---------- 顶部第 2 行：七大区快捷筛选胶囊 + 视野切换 ----------
+    const fab = g.append("g").attr("transform", "translate(0,-12)");
+    const chips = [{ k: null, label: selProv ? shortProv(selProv) + " ×" : "全部城市", color: "#7bf0c4", prov: !!selProv }]
+      .concat(REGIONS.map(k => ({ k, label: k, color: REGION_COLOR[k] })));
+    const cf = iw < 470 ? 7 : 7.6;
+    let cx2 = 0;
+    chips.forEach(c => {
+      const on = c.prov ? true : (c.k ? (selReg === c.k) : !selReg);
+      const tw2 = c.label.length * cf + 16;
+      const gg = fab.append("g").attr("transform", `translate(${cx2},0)`).style("cursor", "pointer")
+        .on("click", () => {
+          if (!c.k) { selProv ? NX.clearProvince() : NX.clearRegion(); return; }
+          if (selProv) NX.clearProvince();
+          state.region === c.k ? NX.clearRegion() : NX.setRegion(c.k);
+        });
+      gg.append("rect").attr("width", tw2).attr("height", 16).attr("rx", 8)
+        .attr("fill", on ? "rgba(53,224,161,.16)" : "rgba(12,24,38,.85)")
+        .attr("stroke", on ? "rgba(53,224,161,.55)" : "#22384d");
+      gg.append("circle").attr("cx", 8).attr("cy", 8).attr("r", 2.3).attr("fill", c.color)
+        .attr("opacity", on ? 1 : .55);
+      gg.append("text").attr("x", 14).attr("y", 11).attr("font-size", cf)
+        .attr("fill", on ? "#9ff7d2" : "#93a8c6").text(c.label);
+      cx2 += tw2 + 4;
+    });
+
+    // 视野切换（核心 0—40 / 全量对数）
+    const vw = 62;
+    const vb = fab.append("g").attr("transform", `translate(${iw - vw},0)`).style("cursor", "pointer")
+      .on("click", () => { state.hcView = useLog ? "core" : "all"; NX.refresh(); });
+    vb.append("rect").attr("width", vw).attr("height", 16).attr("rx", 8)
+      .attr("fill", "rgba(12,24,38,.85)").attr("stroke", "#2a4460");
+    vb.append("text").attr("x", 6).attr("y", 11).attr("font-size", 7.4).attr("fill", "#5f7896").text("视野");
+    vb.append("text").attr("x", vw - 6).attr("y", 11).attr("text-anchor", "end").attr("font-size", 7.8)
+      .attr("fill", "#cfe3f7").attr("font-weight", 700).text(useLog ? "对数" : "0—40");
 
     const lc = svg.append("g").attr("transform", `translate(${w - m.r + 8},${m.t})`).attr("class", "legend-card");
-    lc.append("rect").attr("width", m.r - 16).attr("height", ih).attr("rx", 6)
-      .attr("fill", "rgba(11,22,35,.82)").attr("stroke", "#23384e");
+    const cardH = 178;
+    lc.append("rect").attr("width", m.r - 16).attr("height", Math.min(cardH, ih)).attr("rx", 6)
+      .attr("fill", "rgba(11,22,35,.9)").attr("stroke", "#23384e");
     const lx = 10, ly0 = 14;
     lc.append("text").attr("x", lx).attr("y", ly0 + 6).attr("class", "lbl-b").attr("fill", "#dff0ff").text("一城一图元");
     lc.append("text").attr("x", lx).attr("y", ly0 + 24).attr("class", "anno").text("每个城市＝一个 SVG 图元");
-    const lines = [
+    const selRows = visRows.filter(inSel);
+    const medP = d3.median(selRows, d => d.perCapita), medG = d3.median(selRows, d => d.greenRate);
+    lc.append("text").attr("x", lx).attr("y", ly0 + 44).attr("font-size", 8.2).attr("fill", "#8ff6cd")
+      .attr("font-weight", 700)
+      .text(selRows.length < visRows.length
+        ? `当前显示 ${nf0(selRows.length)} / ${nf0(visRows.length)} 城`
+        : `当前显示 ${nf0(visRows.length)} 城`);
+    const tight = m.r < 148;
+    lc.append("text").attr("x", lx).attr("y", ly0 + 58).attr("font-size", tight ? 7.2 : 7.8).attr("fill", "#7f93ae")
+      .text(tight ? `中位 ${fmt(medP, 2)} / ${fmt(medG, 1)}%` : `人均中位 ${fmt(medP, 2)} · 绿地率中位 ${fmt(medG, 1)}%`);
+    const lines = tight ? [
+      ["位置", "绿地率 × 人均"],
+      ["圆面积", "绿地面积"],
+      ["外环弧", "覆盖率/60%"],
+      ["颜色", "所属大区"]
+    ] : [
       ["位置", "X 绿地率 · Y 人均"],
       ["圆面积", "公园绿地面积"],
       ["外环弧", "覆盖率（满圈 60%）"],
       ["颜色", "所属七大区"]
     ];
     lines.forEach((L, i) => {
-      const yy = ly0 + 44 + i * 21;
+      const yy = ly0 + 72 + i * 21;
       lc.append("text").attr("x", lx).attr("y", yy).attr("font-size", 8.4).attr("fill", "#5f7896").text(L[0]);
-      lc.append("text").attr("x", lx + 36).attr("y", yy).attr("font-size", m.r < 140 ? 7.8 : 8.4).attr("fill", "#b9cde6").text(L[1]);
+      lc.append("text").attr("x", lx + (tight ? 34 : 36)).attr("y", yy).attr("font-size", tight ? 7.4 : 8.4).attr("fill", "#b9cde6").text(L[1]);
     });
 
-    // 图元示例三档（面积大小）：高度不够时省略，保证不压到 x 轴
-    if (ih > 210) {
-      const exy = ly0 + 44 + 4 * 21 + 12;
-      lc.append("line").attr("x1", lx).attr("x2", m.r - 26).attr("y1", exy - 24).attr("y2", exy - 24).attr("stroke", "#22374e");
-      const sizes = [d3.min(rows, d => d.parkGreenArea) || 1, d3.median(rows, d => d.parkGreenArea), d3.max(rows, d => d.parkGreenArea) || 1];
-      lc.append("text").attr("x", lx).attr("y", exy).attr("font-size", 8.4).attr("fill", "#5f7896").text("圆面积三档");
-      sizes.forEach((v, i) => {
-        lc.append("circle").attr("cx", lx + 8 + i * 28).attr("cy", exy + 18).attr("r", Math.min(r(v), 8.5))
-          .attr("fill", "#4fdcb0").attr("fill-opacity", .5).attr("stroke", "#4fdcb0");
-      });
-      lc.append("text").attr("x", lx).attr("y", exy + 38).attr("font-size", 7.6).attr("fill", "#7f93ae")
-        .text(`${fmt(sizes[0] / 10000, 2)} / ${fmt(sizes[1] / 10000, 1)} / ${fmt(sizes[2] / 10000, 1)} 万公顷`);
-    }
-
-    // 底部：全样本相关（对数口径）与在册城市数
+    // 底部：可见样本相关 vs 全量口径（裁剪会抬高相关，这一点要老实写出来）
     const rrLog = pearson(rows.map(d => [d.greenRate, Math.log10(d.perCapita)]));
     const win = rows.filter(d => d.perCapitaW != null);
     const rrLin = win.length > 2 ? pearson(win.map(d => [d.greenRate, d.perCapitaW])) : null;
+    const rrVis = visRows.length > 2 ? pearson(visRows.map(d => [d.greenRate, d.perCapita])) : null;
     const ft = svg.append("text").attr("x", m.l).attr("y", h - 6).attr("class", "anno");
-    ft.append("tspan").attr("fill", "#8ff6cd").attr("font-weight", 700).text(`r = ${rrLin == null ? "—" : rrLin.toFixed(2)}`);
-    ft.append("tspan").attr("fill", "#7f93ae").text(`（线性·缩尾）　对数口径 ${rrLog.toFixed(2)}　${nf0(rows.length)} 城 · ${state.year} 年`);
+    const rrAll = pearson(rows.map(d => [d.greenRate, d.perCapita]));
+    ft.append("tspan").attr("fill", "#7f93ae")
+      .text(`${useLog ? "对数全量" : "0—40 线性裁剪"} · 全量 ${nf0(rows.length)} 城 原始 ${rrAll.toFixed(2)} / 缩尾 ${rrLin == null ? "—" : rrLin.toFixed(2)} / 对数 ${rrLog.toFixed(2)}`);
+
+    // 卡头：可见样本相关 + 当前显示城市数（大字号，对齐 deed 的卡头）
+    const nw2 = w < 620;
+    setQstat(svg, `<s>r =</s><b>${rrVis == null ? "—" : rrVis.toFixed(2)}</b>`
+      + (nw2 ? `<s>·</s><b>${nf0(selRows.length)}</b><i>城</i>`
+             : `<i>可见样本</i><s>|</s><b>${nf0(selRows.length)}</b><i>当前显示</i>`));
   }
 });
 
-/* ---------- HR 区域变化：七大区放射花瓣（基期 vs 当年） ---------- */
-let hrTimer = null;
 
 /* ---------- HR 区域变化：七大区放射花瓣（基期 vs 当年，可播放 2020—2025） ---------- */
 chart("hr", {
@@ -1700,35 +1830,24 @@ chart("hr", {
 
     const padR = Math.min(212, Math.max(160, w * 0.3));
 
-    // ---------- 顶部：合计 + 相对 2020 的绝对量与百分比 ----------
-    const dAbs = total - totalB, dPct = totalB ? (total / totalB - 1) * 100 : null;
+    // ---------- 卡头：合计 + 相对 2020 的绝对量与百分比（大字号） ----------
     const compact = h < 290;
-    const head = svg.append("text").attr("x", 8).attr("y", compact ? 34 : 43);
-    head.append("tspan").attr("font-size", 8.4).attr("fill", "#7f93ae").text(`${state.year} ${focusItem ? lock + " " : ""}合计 `);
-    head.append("tspan").attr("font-size", compact ? 12.6 : 15).attr("font-weight", 700).attr("fill", "#eaf6ff").text(fmt(total, 2));
-    head.append("tspan").attr("font-size", 8.2).attr("fill", "#7f93ae").text(" 万公顷   ");
-    head.append("tspan").attr("font-size", 9.8).attr("font-weight", 700).attr("fill", dAbs >= 0 ? "#7bf0c4" : "#ff9d9d")
-      .text(`${dAbs >= 0 ? "+" : ""}${fmt(dAbs, 2)}`);
-    head.append("tspan").attr("font-size", 8.2).attr("fill", "#7f93ae")
-      .text(` 较 2020 ${dPct == null ? "—" : (dPct >= 0 ? "+" : "") + fmt(dPct, 1) + "%"}`);
-
-    // 图例（与合计同一行右侧；卡片太窄时省略，避免压到排名条）
-    const lgx = Math.min(272, w - padR - 148);
-    const lg = svg.append("g").attr("transform", `translate(${lgx},${compact ? 27 : 36})`)
-      .attr("display", w > 620 ? null : "none");
-    [[.26, "2020 基线"], [.82, "之后新增"]].forEach((L, i) => {
-      const gg = lg.append("g").attr("transform", `translate(${i * 72},0)`);
-      gg.append("rect").attr("width", 8).attr("height", 8).attr("rx", 2).attr("y", -1)
-        .attr("fill", "#4fdcb0").attr("opacity", L[0]);
-      gg.append("text").attr("x", 12).attr("y", 6.4).attr("font-size", 8).attr("fill", "#7f93ae").text(L[1]);
-    });
+    const dAbs = total - totalB, dPct = totalB ? (total / totalB - 1) * 100 : null;
+    const narrow = w < 720;
+    const pctTxt = dPct == null ? "—" : (dPct >= 0 ? "+" : "") + fmt(dPct, 1) + "%";
+    setQstat(svg, `<s>${state.year}</s>`
+      + (narrow ? "" : `<i>${focusItem ? lock + " 合计" : "七区合计"}</i>`)
+      + `<b>${fmt(total, 2)}</b><i>万公顷</i>`
+      + (Math.abs(dAbs) < 0.005
+        ? `<em>2020 基期</em>`
+        : `<em class="${dAbs < 0 ? "down" : ""}">${dAbs >= 0 ? "+" : ""}${fmt(dAbs, 2)}${narrow ? "" : " 较 2020"} · ${pctTxt}</em>`));
 
     // ---------- 左：七瓣放射（基期浅 + 当年亮） ----------
     const topH = compact ? 40 : 50, botH = compact ? 30 : 34;
     const cx = 10 + Math.max(90, (w - padR - 10)) * .46;
     const cy = topH + (h - topH - botH) / 2;
     const R = Math.min(cx - 20, (h - topH - botH) / 2 - 8);
-    const r0 = Math.max(16, Math.min(R * (compact ? .24 : .3), compact ? 26 : 34));
+    const r0 = Math.max(18, Math.min(R * (compact ? .3 : .32), compact ? 30 : 36));
     const rS = d3.scaleLinear().domain([0, maxV]).range([r0, Math.max(r0 + 8, R - 2)]);
     const g = svg.append("g").attr("transform", `translate(${cx},${cy})`);
     const step = (Math.PI * 2) / 7, gapA = .055, arc = d3.arc();
@@ -1782,14 +1901,15 @@ chart("hr", {
 
     // ---------- 右：排名条（基期底 + 当年亮，右侧标同比） ----------
     const rkW = padR - 10;
-    const rk = svg.append("g").attr("transform", `translate(${w - padR + 2},${topH})`);
+    const rkY = topH + 14;
+    const rk = svg.append("g").attr("transform", `translate(${w - padR + 2},${rkY})`);
     const rkList = list.slice().sort((a, b) => b.v - a.v);
     const bw = Math.max(52, rkW - 108);
     rk.append("text").attr("x", 0).attr("y", -8).attr("font-size", 8.2).attr("fill", "#5f7896").text("七大区 · 当年体量排序");
     rk.append("text").attr("x", bw + 42).attr("y", -8).attr("font-size", 8.2).attr("fill", "#5f7896").text("万公顷");
     rk.append("text").attr("x", rkW).attr("y", -8).attr("text-anchor", "end").attr("font-size", 8.2).attr("fill", "#5f7896").text("较 2020");
     const bmax = d3.max(rkList, d => d.v) || 1;
-    const rowH = Math.min(28, Math.max(20, (h - topH - botH - 18) / 7));
+    const rowH = Math.min(28, Math.max(19, (h - rkY - botH - 18) / 7));
 
     rkList.forEach((d, i) => {
       const y = i * rowH + 4, on = inSel(d.key), isLock = state.region === d.key;
