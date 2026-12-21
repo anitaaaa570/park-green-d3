@@ -369,7 +369,7 @@ header{padding:0 14px;gap:14px}
   <main id="stage">
     <section id="home">
       <div class="card hmap" data-chart="o3">
-        <div class="q">省域人均公园绿地的空间分布<span>颜色＝该省城市人均（m²/人）　·　点省份进入省内城市，点城市看画像</span></div>
+        <div class="q">省域分级的空间分布<span>颜色＝该省城市均值（默认人均，专题 05 可切）　点省份钻进城市</span></div>
         <div class="card-acts"><button data-expand>⤢</button></div>
         <div class="card-body"></div>
       </div>
@@ -516,6 +516,17 @@ function aggregate(rows, keyFn) {
   }));
 }
 
+/* 主屏地图可切换的着色指标（省级聚合） */
+const MAP_METRICS = {
+  perCapita: { label: "人均公园绿地", unit: "m²/人", get: d => d.perCapita, f: v => fmt(v, 1) },
+  greenRate: { label: "建成区绿地率", unit: "%", get: d => d.greenRate, f: v => fmt(v, 1) },
+  coverage:  { label: "绿化覆盖率", unit: "%", get: d => d.coverage, f: v => fmt(v, 1) },
+  parkCount: { label: "公园个数", unit: "个", get: d => d.parkCount, f: v => nf0(v) },
+  avgPark:   { label: "平均单园面积", unit: "公顷/个", get: d => d.avgPark, f: v => fmt(v, 1) },
+  pop:       { label: "城区人口", unit: "万人", get: d => d.pop, f: v => nf0(v) },
+  parkShare: { label: "公园占建成区绿地", unit: "%", get: d => (d.builtGreen ? d.parkGreen / d.builtGreen * 100 : null), f: v => fmt(v, 1) }
+};
+
 const provYear = y => aggregate(rowsOf(y).filter(d => d.province !== "新疆兵团"), d => d.province);
 const regionYear = y => aggregate(rowsOf(y), d => d.region);
 const tierYear = y => aggregate(rowsOf(y).filter(d => d.tier !== "未分级"), d => d.tier);
@@ -546,6 +557,7 @@ const state = {
   hoverCity: null,      // 联动：鼠标悬停的城市名
   hoverProv: null,      // 联动：鼠标悬停的省份
   metric: "parkGreen",  // 大区图指标
+  mapMetric: "perCapita",  // 主屏地图着色指标
   playing: false,
   showMA: true,
   tier: new Set(TIERS),
@@ -603,11 +615,11 @@ const TOPICS = [
     id: "e", short: "绿地率 r=0.26，只是弱相关", no: "05", color: "#ff7a8a",
     q: "什么决定了人均",
     sub: "如果人均只跟“多建公园”有关，那提高绿地率就够了。用相关性验证这个假设。",
-    find: "人均与建成区绿地率只有 <b>r=0.26</b> 的弱相关，与城区人口 <b>−0.10</b>：<b>绿地率解释不了人均</b>。",
+    find: "人均与建成区绿地率只有 <b>r=0.26</b> 的弱相关，与城区人口 <b>−0.23</b>：<b>绿地率解释不了人均</b>（2025 年）。",
     cards: [
       ["r1", "绿地率高 ≠ 人均高", "横轴绿地率、纵轴人均；拖框选城市，选择同步到地图"],
       ["r2", "多而小，还是少而大", "双对数：公园个数 × 公园绿地面积，斜率≈1 说明规模同步扩张"],
-      ["r4", "谁和人均真的相关", "条形＝各指标与人均的 Pearson r，越长越值得优先干预"]
+      ["r4", "谁和人均真的相关", "条形＝各指标与人均的 Pearson r；点任一条，主屏地图改按它着色"]
     ]
   }
 ];
@@ -617,12 +629,17 @@ const tipEl = d3.select("#tip");
 function tip(html, ev) {
   if (!html) { tipEl.style("opacity", 0); return; }
   tipEl.html(html).style("opacity", 1);
-  const pad = 14;
-  let x = ev.clientX, y = ev.clientY - 10;
-  const node = tipEl.node(), w = node.offsetWidth, h = node.offsetHeight;
-  x = Math.max(w / 2 + 8, Math.min(window.innerWidth - w / 2 - 8, x));
-  if (y - h < 8) y = ev.clientY + h + 22;
-  tipEl.style("left", x + "px").style("top", y + "px");
+  const node = tipEl.node();
+  // 内容刚换过，第一次 offsetWidth 可能还没算准，下一帧再定位一次
+  const place = () => {
+    const w = node.offsetWidth, h = node.offsetHeight;
+    let x = Math.max(w / 2 + 10, Math.min(window.innerWidth - w / 2 - 10, ev.clientX));
+    let y = ev.clientY - 12;
+    if (y - h < 8) y = ev.clientY + h + 24;
+    tipEl.style("left", x + "px").style("top", y + "px");
+  };
+  place();
+  requestAnimationFrame(place);
 }
 const hideTip = () => tipEl.style("opacity", 0);
 const trow = (k, v, cls = "") => `<div class="row"><span>${k}</span><b class="${cls}">${v}</b></div>`;
@@ -682,6 +699,36 @@ function drawChart(id, target) {
 }
 
 /* ---------------- 渲染：任意容器里的卡片 ---------------- */
+/* 跨图点级联动：把同一个城市在别的图里的圆点放大描白 */
+function spotlightCity(city, on) {
+  if (!city) return;
+  d3.selectAll(`#p-body circle[data-city="${String(city).replace(/"/g, "")}"]`).each(function () {
+    const c = d3.select(this);
+    if (on) {
+      if (this.__r0 == null) {
+        this.__r0 = +c.attr("r") || 2;
+        c.attr("r", this.__r0 * 2.3).attr("stroke", "#ffffff").attr("stroke-width", 1.5);
+      }
+    } else if (this.__r0 != null) {
+      c.attr("r", this.__r0).attr("stroke", "rgba(8,16,26,.7)").attr("stroke-width", .4);
+      this.__r0 = null;
+    }
+  });
+}
+
+function redrawChart(id) {
+  const card = document.querySelector(`#p-body .card[data-chart="${id}"]`);
+  if (!card) return;
+  const body = card.querySelector(".card-body");
+  if (!body) return;
+  const w = body.clientWidth, h = body.clientHeight;
+  if (w < 30 || h < 30) return;
+  const svg = body.querySelector("svg");
+  if (!svg) return;
+  d3.select(svg).attr("width", w).attr("height", h).attr("viewBox", `0 0 ${w} ${h}`);
+  drawChart(id, { svg: d3.select(svg), w, h, big: false });
+}
+
 function renderCards(root) {
   if (!root) return;
   root.querySelectorAll(".card[data-chart]").forEach(card => {
@@ -706,7 +753,7 @@ function renderHome() {
   const q = document.querySelector(".card.hmap .q");
   if (q) q.innerHTML = state.province
     ? `${state.province} · 省内城市人均分布<span>气泡＝公园绿地面积　颜色＝人均　点城市看画像　·　点左下「返回全国」</span>`
-    : `省域人均公园绿地的空间分布<span>颜色＝该省城市人均（m²/人）　·　点省份进入省内城市，点城市看画像</span>`;
+    : `省域分级的空间分布<span>颜色＝该省城市均值（默认人均，专题 05 可切）　点省份钻进城市</span>`;
   requestAnimationFrame(() => renderCards(document.querySelector("#home")));
 }
 
@@ -728,6 +775,62 @@ function renderPanel() {
 
 // 专题 02 的结论句随年份重算，避免胶囊写死 2025 与图打架
 function panelFind(t) {
+  if (t.id === "e") {
+    // 与 r4 同口径：Pearson r，个数/单园面积/人口取 log10，缺值跳过
+    const rows = rowsOf(state.year).filter(d => d.perCapitaW != null);
+    const corrOf = (k, useLog) => {
+      const A = [], B = [];
+      rows.forEach(d => {
+        let x = d[k];
+        if (x == null || !isFinite(x)) return;
+        if (useLog) x = Math.log10(Math.max(1e-3, x));
+        A.push(x); B.push(d.perCapitaW);
+      });
+      const mx = d3.mean(A), my = d3.mean(B);
+      const cov = d3.sum(A, (x, i) => (x - mx) * (B[i] - my));
+      const sx = Math.sqrt(d3.sum(A, x => (x - mx) ** 2)), sy = Math.sqrt(d3.sum(B, y => (y - my) ** 2));
+      return cov / (sx * sy || 1);
+    };
+    const rg = corrOf("greenRate", false), rp = corrOf("urbanPopEst", true);
+    const sgn = v => (v < 0 ? "−" : "+") + Math.abs(v).toFixed(2);
+    let line = `人均与建成区绿地率只有 <b>r=${rg.toFixed(2)}</b> 的弱相关，与城区人口 <b>${sgn(rp)}</b>：`
+      + `<b>绿地率解释不了人均</b>（${state.year} 年）。`;
+    if (state.mapMetric !== "perCapita") {
+      const conf = MAP_METRICS[state.mapMetric];
+      const arr = PROV_BY_YEAR.get(state.year)
+        .map(d => ({ k: d.key, v: conf.get(d) }))
+        .filter(x => x.v != null && isFinite(x.v)).sort((a, b) => b.v - a.v);
+      if (arr.length) {
+        const hi = arr.slice(0, 2).map(x => `${x.k} ${conf.f(x.v)}`).join("、");
+        const lo = arr.slice(-2).reverse().map(x => `${x.k} ${conf.f(x.v)}`).join("、");
+        line += `<br><span style="color:#7bf0c4">主屏已按「${conf.label}」着色</span>：最浅（值最高）<b>${hi}</b>，`
+          + `最深 ${lo} —— 关掉面板看地图，点右上徽标复位人均。`;
+      }
+    }
+    return line;
+  }
+  if (t.id === "b" && state.region) {
+    const rows = rowsOf(state.year).filter(d => d.region === state.region);
+    const all = rowsOf(state.year);
+    const tot = d3.sum(all, d => d.parkGreenArea || 0) || 1;
+    const g = d3.sum(rows, d => d.parkGreenArea || 0);
+    const pc = d3.mean(rows, d => d.perCapita);
+    const rank = Array.from(d3.group(all.filter(d => d.perCapita != null), d => d.region),
+      ([k, v]) => [k, d3.mean(v, d => d.perCapita)]).sort((a, b) => b[1] - a[1]).findIndex(d => d[0] === state.region) + 1;
+    return `已聚焦 <b>${state.region}</b>：公园绿地 <b>${(g / 10000).toFixed(2)} 万公顷（占全国 ${(g / tot * 100).toFixed(1)}%）</b>，`
+      + `城均人均 <b>${pc.toFixed(1)} m²</b>（七区第 ${rank}），${nf0(rows.length)} 城；三张图已同步到该大区，再点一次取消。`;
+  }
+  if (t.id === "c" && state.region) {
+    const rows = rowsOf(state.year).filter(d => d.region === state.region && d.perCapitaW != null);
+    const grp = d3.group(rows, d => d.province);
+    const pv = Array.from(grp, ([k, v]) => [k, d3.mean(v, d => d.perCapitaW)]).sort((a, b) => b[1] - a[1]);
+    if (pv.length) {
+      const hi = pv[0], lo = pv[pv.length - 1];
+      return `已聚焦 <b>${state.region}</b>：区内 ${pv.length} 个省，人均最高 <b>${hi[0]} ${hi[1].toFixed(1)}</b>、`
+        + `最低 <b>${lo[0]} ${lo[1].toFixed(1)}</b>，倍数 <b>${(hi[1] / lo[1]).toFixed(2)}</b>；`
+        + `全国极差比 2.63 —— 差距主要烧在这种区内差上。再点一次取消。`;
+    }
+  }
   if (t.id !== "b") return t.find;
   const rows = rowsOf(state.year);
   const tot = d3.sum(rows, d => d.parkGreenArea || 0) || 1;
@@ -899,7 +1002,18 @@ window.NX = {
   clearProvince() { state.province = null; refresh(); },
   setRegion(r) { state.region = state.region === r ? null : r; refresh(); },
   clearRegion() { state.region = null; refresh(); },
-  setBrush(set) { state.brush = set && set.size ? set : null; renderStatus(); },
+  setMapMetric(k, keepPanel) {
+    if (!MAP_METRICS[k]) return;
+    state.mapMetric = k;
+    if (state.panel && !keepPanel) closePanel();   // 默认收起面板直接看地图；从条形点进来则留在面板里看结论
+    else refresh();
+  },
+  setBrush(set) {
+    state.brush = set && set.size ? set : null;
+    renderStatus();
+    redrawChart("r2");   // 右两图跟着框选变，不整屏重绘，选区才不会丢
+    redrawChart("r4");
+  },
   clearBrush() { state.brush = null; refresh(); },
   selectCity(name) {
     const c = CITY.get(name);
@@ -1133,15 +1247,18 @@ function drawProvinceMap(svg, w, h, state) {
 }
 
 chart("o3", {
-  title: "省域人均分级 → 点开看省内城市",
-  note: "面颜色＝该省城市人均公园绿地面积的算术平均；点击省份在原地钻进省内城市，气泡大小＝公园绿地面积，颜色＝人均；再点城市打开画像。左下角「返回全国」退出。",
+  title: "省域分级 → 点开看省内城市",
+  note: "面颜色＝该省在该指标上的城市均值，指标可切换（专题 05 点条形即可换：人均 / 绿地率 / 覆盖率 / 个数 / 单园面积 / 城区人口 / 公园占比）；点击省份在原地钻进省内城市，气泡大小＝公园绿地面积、颜色＝人均；再点城市打开画像。",
   draw({ svg, w, h, state }) {
     if (state.province) { drawProvinceMap(svg, w, h, state); return; }
     const m = 6;
     const proj = d3.geoMercator().fitExtent([[m, m], [w - m, h - m]], GEO);
     const path = d3.geoPath(proj);
     const agg = new Map(PROV_BY_YEAR.get(state.year).map(d => [d.key, d]));
-    const vals = Array.from(agg.values()).map(d => d.perCapita);
+    const mk = MAP_METRICS[state.mapMetric] ? state.mapMetric : "perCapita";
+    const conf = MAP_METRICS[mk];
+    const valOf = d => conf.get(d);
+    const vals = Array.from(agg.values()).map(valOf).filter(v => v != null && isFinite(v));
     const color = d3.scaleSequential(t => d3.interpolateRgbBasis(GREEN_RAMP)(t))
       .domain([d3.quantile(vals, .02), d3.quantile(vals, .98)]);
 
@@ -1150,7 +1267,8 @@ chart("o3", {
       .attr("d", path)
       .attr("fill", f => {
         const d = agg.get(f.properties.short);
-        return d ? color(d.perCapita) : "#132132";
+        const v = d ? valOf(d) : null;
+        return v == null || !isFinite(v) ? "#132132" : color(v);
       })
       .attr("stroke", f => state.province === f.properties.short ? "#eafff7" : "#0b1624")
       .attr("stroke-width", f => state.province === f.properties.short ? 1.4 : .5)
@@ -1158,22 +1276,40 @@ chart("o3", {
       .on("mousemove", (e, f) => {
         const d = agg.get(f.properties.short);
         tip(d ? thead(f.properties.name, `${d.n} 个城市`) +
-          trow("人均公园绿地", fmt(d.perCapita, 2) + " m²/人", "k") +
+          trow(conf.label, conf.f(valOf(d)) + " " + conf.unit, "k") +
+          trow("人均公园绿地", fmt(d.perCapita, 2) + " m²/人") +
           trow("公园绿地面积", fmt(d.parkGreen / 10000, 2) + " 万公顷") +
           trow("公园个数", nf0(d.parkCount) + " 个") : thead(f.properties.name, "无城市记录"), e);
       })
       .on("mouseleave", hideTip)
       .on("click", (e, f) => NX.selectProvince(f.properties.short));
 
+    // 左上角：当前着色指标（非默认时高亮，可点击复位）
+    const lab = "着色：" + conf.label + "（" + conf.unit + "）" + (mk === "perCapita" ? "" : " · 点击复位");
+    const badge = g.append("g").style("cursor", mk === "perCapita" ? "default" : "pointer");
+    const tw = lab.length * 7.4 * .95 + 10;
+    const bx = w - tw - 14;
+    badge.append("rect").attr("x", bx).attr("y", 22).attr("width", tw).attr("height", 16).attr("rx", 3)
+      .attr("fill", "rgba(6,16,26,.82)").attr("stroke", mk === "perCapita" ? "#16283a" : "#2f7a63");
+    badge.append("text").attr("x", bx + 6).attr("y", 33).attr("font-size", 7.6)
+      .attr("fill", mk === "perCapita" ? "#7f93ae" : "#7bf0c4").text(lab);
+    if (mk !== "perCapita") badge.on("click", () => NX.setMapMetric("perCapita"));
+
     // 标注最高最低
-    const sorted = Array.from(agg.values()).sort((a, b) => b.perCapita - a.perCapita);
+    const sorted = Array.from(agg.values()).sort((a, b) => (valOf(b) ?? -1) - (valOf(a) ?? -1));
     [sorted[0], sorted[sorted.length - 1]].forEach((d, i) => {
       const f = GEO.features.find(x => x.properties.short === d.key);
       if (!f) return;
       const c = path.centroid(f);
       g.append("circle").attr("cx", c[0]).attr("cy", c[1]).attr("r", 2.2).attr("fill", i ? "#ff7a8a" : "#eafff7");
-      g.append("text").attr("x", c[0] + 4).attr("y", c[1] + 3).attr("font-size", 7.5)
-        .attr("fill", i ? "#ff9aa6" : "#b7f7dc").text(d.key + " " + d.perCapita.toFixed(1));
+      const lbl = d.key + " " + conf.f(valOf(d));
+      const tw = lbl.length * 4.5;
+      const bx = c[0] + tw + 16 > w - 4 ? c[0] - tw - 11 : c[0] + 3;
+      g.append("rect").attr("x", bx).attr("y", c[1] - 6.4).attr("width", tw + 8).attr("height", 12.6)
+        .attr("rx", 2.5).attr("fill", "rgba(4,11,20,.84)")
+        .attr("stroke", i ? "#7b3742" : "#1d5c49").attr("stroke-width", .7);
+      g.append("text").attr("x", bx + 4).attr("y", c[1] + 2.5).attr("font-size", 7)
+        .attr("fill", i ? "#ff9aa6" : "#8ff6cd").text(lbl);
     });
   }
 });
@@ -1315,7 +1451,8 @@ chart("s3", {
       .attr("x", 0).attr("y", d => y(d.key)).attr("height", y.bandwidth())
       .attr("width", 0).attr("rx", 3)
       .attr("fill", d => REGION_COLOR[d.key])
-      .attr("fill-opacity", d => state.region && state.region !== d.key ? .25 : .85)
+      .attr("fill-opacity", d => state.region && state.region !== d.key ? .22 : .88)
+      .attr("stroke", d => state.region === d.key ? "#ffffff" : "none").attr("stroke-width", d => state.region === d.key ? 1.4 : 0)
       .style("cursor", "pointer");
     bars.transition().duration(520).attr("width", d => x(val(d)));
     bars.on("mouseover", (e, d) => NX.focusReg(d.key))
@@ -1378,7 +1515,8 @@ chart("s4", {
       .attr("font-size", 8).attr("fill", "#9fb2cf").text(d => d);
 
     const cells = g.selectAll("g.cell").data(data).join("g").attr("class", "cell")
-      .attr("data-reg", d => d.r);
+      .attr("data-reg", d => d.r)
+      .attr("opacity", d => state.region && state.region !== d.r ? .16 : 1);
     cells.append("rect")
       .attr("x", d => x(d.c)).attr("y", d => y(d.r))
       .attr("width", x.bandwidth()).attr("height", y.bandwidth()).attr("rx", 2)
@@ -1422,8 +1560,10 @@ chart("s5", {
     g.selectAll("circle").data(data).join("circle")
       .attr("data-reg", d => d.region)
       .attr("cx", d => x(Math.max(.3, d.parkGreen / 10000))).attr("cy", d => y(d.perCapita))
-      .attr("r", d => r(d.n)).attr("fill", d => REGION_COLOR[d.region] || "#7f93b5").attr("fill-opacity", .58)
-      .attr("stroke", d => state.province === d.key ? "#fff" : "rgba(8,16,26,.6)").attr("stroke-width", d => state.province === d.key ? 1.6 : .5)
+      .attr("r", d => r(d.n)).attr("fill", d => REGION_COLOR[d.region] || "#7f93b5")
+      .attr("fill-opacity", d => state.region ? (state.region === d.region ? .85 : .1) : .58)
+      .attr("stroke", d => state.province === d.key ? "#fff" : (state.region === d.region ? "#dff7ee" : "rgba(8,16,26,.6)"))
+      .attr("stroke-width", d => state.province === d.key ? 1.6 : (state.region === d.region ? 1.2 : .5))
       .style("cursor", "pointer")
       .on("mouseover", (e, d) => NX.focusReg(d.region))
       .on("mousemove", (e, d) => tip(thead(d.key, `${d.n} 个城市 · ${d.region}`) +
@@ -1464,6 +1604,7 @@ chart("s5", {
         placed.push(box);
         g.append("text").attr("x", tx).attr("y", ty).attr("text-anchor", sp.anchor)
           .attr("font-size", 6.2).attr("fill", "#9fb2cf")
+          .attr("opacity", state.region && state.region !== d.region ? .16 : 1)
           .style("pointer-events", "none").text(nm);
         break;
       }
@@ -1640,11 +1781,15 @@ chart("t2", {
 
     const line = d3.line().x(p => x(p.y)).y(p => y(p.v)).curve(d3.curveMonotoneX);
     series.forEach(s => {
+      const picked = state.region === s.key;
       g.append("path").datum(s.vals).attr("d", line).attr("fill", "none")
-        .attr("stroke", REGION_COLOR[s.key]).attr("stroke-width", 2).attr("opacity", .9)
+        .attr("stroke", REGION_COLOR[s.key])
+        .attr("stroke-width", picked ? 3.2 : 2)
+        .attr("opacity", state.region ? (picked ? 1 : .16) : .9)
         .attr("data-reg", s.key).style("cursor", "pointer")
         .on("mouseover", () => NX.focusReg(s.key))
-        .on("mouseout", () => NX.clearFocus());
+        .on("mouseout", () => NX.clearFocus())
+        .on("click", () => NX.setRegion(s.key));
     });
 
     // 末值标签，纵向避让 10px
@@ -1654,7 +1799,9 @@ chart("t2", {
     labs.forEach(d => { d.y = Math.max(d.y, prev + 11); prev = d.y; });
     labs.forEach(d => {
       g.append("text").attr("x", iw + 5).attr("y", d.y + 2.4).attr("font-size", 7.2)
-        .attr("fill", REGION_COLOR[d.key]).text(`${d.key} ${d.v.toFixed(1)}`);
+        .attr("fill", REGION_COLOR[d.key]).attr("data-reg", d.key)
+        .attr("opacity", state.region ? (state.region === d.key ? 1 : .25) : 1)
+        .text(`${d.key} ${d.v.toFixed(1)}`);
     });
 
     // 起止极差比
@@ -1700,12 +1847,15 @@ chart("t3", {
     g.selectAll("circle").data(pts).join("circle")
       .attr("data-reg", d => d.region)
       .attr("cx", d => x(d.x)).attr("cy", d => y(d.y)).attr("r", d => r(d.r))
-      .attr("fill", color).attr("fill-opacity", .55).attr("stroke", "rgba(8,16,26,.7)").attr("stroke-width", .4)
+      .attr("fill", color)
+      .attr("fill-opacity", d => state.region ? (state.region === d.region ? .85 : .07) : .55)
+      .attr("stroke", "rgba(8,16,26,.7)").attr("stroke-width", .4)
       .style("cursor", "pointer")
+      .on("mouseover", (e, d) => NX.focusReg(d.region))
       .on("mousemove", (e, d) => tip(thead(d.city, d.region) + trow("2020 人均", fmt(d.x, 2) + " m²") +
         trow("2025 人均", fmt(d.v25, 2) + " m²") + trow("CAGR", (d.y >= 0 ? "+" : "") + d.y.toFixed(1) + "%", "k") +
         trow("2025 公园数", nf0(d.r) + " 个"), e))
-      .on("mouseleave", hideTip)
+      .on("mouseleave", () => { hideTip(); NX.clearFocus(); })
       .on("click", (e, d) => NX.selectCity(d.city));
 
     // 标注极端点
@@ -1738,7 +1888,7 @@ chart("t3", {
 /* ---------- C1 桑基：大区 → 绿地类型 ---------- */
 chart("c1", {
   title: "绿量流向：公园绿地 vs 其他建成区绿地",
-  note: "左侧七大区的建成区绿地总量，按类型拆成“公园绿地”和“其他建成区绿地”（道路、单位、居住区附属绿地等）。流宽＝面积，能看出哪些大区的绿量更依赖公园之外的部分。",
+  note: "左侧七大区的建成区绿地总量，按类型拆成“公园绿地”和“其他建成区绿地”（道路、单位、居住区附属绿地等）。流宽＝面积，能看出哪些大区的绿量更依赖公园之外的部分。悬停任一大区（或某条流带），下方树图会同步只保留这个大区。",
   draw({ svg, w, h, state }) {
     const m = { l: 44, r: 76, t: 12, b: 12 };
     const iw = w - m.l - m.r, ih = h - m.t - m.b;
@@ -1782,14 +1932,17 @@ chart("c1", {
         if (linkH[k] > 0) {
           g.append("path").attr("d", ribbon(nodeW, sy, rightX, ty, linkH[k], targetH[k]))
             .attr("class", "flow")
+            .attr("data-reg", n.name)
             .attr("fill", REGION_COLOR[n.name]).attr("fill-opacity", .22)
             .attr("stroke", REGION_COLOR[n.name]).attr("stroke-opacity", .12)
             .on("mouseover", function () {
               g.selectAll("path.flow").attr("fill-opacity", .05);
               d3.select(this).attr("fill-opacity", .62);
+              NX.focusReg(n.name);   // 同步压暗树图里其他大区
             })
             .on("mouseout", function () {
               g.selectAll("path.flow").attr("fill-opacity", .22);
+              NX.clearFocus();
             })
             .on("mousemove", e => tip(thead(n.name + " → " + (k === "park" ? "公园绿地" : "其他建成区绿地")) +
               trow("面积", fmt(linkH[k] / 10000, 2) + " 万公顷") +
@@ -1803,9 +1956,12 @@ chart("c1", {
     // 左节点
     leftNodes.forEach(n => {
       g.append("rect").attr("x", 0).attr("y", n.y0).attr("width", nodeW).attr("height", n.h).attr("rx", 2)
-        .attr("fill", REGION_COLOR[n.name]);
+        .attr("fill", REGION_COLOR[n.name]).attr("data-reg", n.name)
+        .style("cursor", "pointer")
+        .on("mouseover", () => NX.focusReg(n.name))
+        .on("mouseout", () => NX.clearFocus());
       g.append("text").attr("x", -5).attr("y", n.y0 + n.h / 2 + 3).attr("text-anchor", "end")
-        .attr("font-size", 8.5).attr("fill", "#c9d8f0").text(n.name);
+        .attr("font-size", 8.5).attr("fill", "#c9d8f0").attr("data-reg", n.name).text(n.name);
       if (n.h > 26) g.append("text").attr("x", -5).attr("y", n.y0 + n.h / 2 + 13).attr("text-anchor", "end")
         .attr("font-size", 7).attr("fill", "#6f85a6").text(fmt((n.park + n.other) / 10000, 1) + "万");
     });
@@ -1821,16 +1977,24 @@ chart("c1", {
   }
 });
 
+/* 省名简称：避免“内蒙古”被正则吃成“内” */
+function provShort(n) {
+  const M = { "内蒙古自治区": "内蒙古", "广西壮族自治区": "广西", "西藏自治区": "西藏",
+    "宁夏回族自治区": "宁夏", "新疆维吾尔自治区": "新疆", "新疆兵团": "兵团" };
+  if (M[n]) return M[n];
+  return n.replace(/省$|市$/g, "");
+}
+
 /* ---------- C2 可下钻矩形树图 ---------- */
 chart("c2", {
   title: "层级构成：大区 → 省 → 城市",
-  note: "面积∝公园绿地面积，颜色＝所属大区。默认看 34 个省级单元的份额；点省份钻到城市，点左上角“全国”返回。",
+  note: "面积∝公园绿地面积，颜色＝所属大区。全国层是 31 个省级行政区（不含港澳台，新疆兵团因口径单列，本图不含）；点省份钻到城市，点左上角“全国”返回。悬停某块省份，会反向点亮上方桑基图里对应大区的流。",
   draw({ svg, w, h, state }) {
     const m = { l: 2, r: 2, t: 26, b: 2 };
     const iw = w - m.l - m.r, ih = h - m.t - m.b;
     const rootG = svg.append("g").attr("transform", `translate(${m.l},${m.t})`);
     const bc = svg.append("g").attr("transform", `translate(${m.l},13)`);
-    const rows = rowsOf(state.year).filter(d => d.parkGreenArea > 0);
+    const rows = rowsOf(state.year).filter(d => d.parkGreenArea > 0 && d.province !== "新疆兵团");
     let drill = null;   // null = 全国；否则为省名
 
     const render = () => {
@@ -1898,8 +2062,11 @@ chart("c2", {
         .attr("x", d => d.x0).attr("y", d => d.y0)
         .attr("width", d => Math.max(0, d.x1 - d.x0)).attr("height", d => Math.max(0, d.y1 - d.y0))
         .attr("fill", d => tint(d.data.region, d.value))
-        .attr("stroke", "#071019").attr("stroke-width", .8);
-      leafG.on("mousemove", (e, d) => {
+        .attr("stroke", "#071019").attr("stroke-width", .8)
+        .attr("data-reg", d => d.data.region);
+      leafG.on("mouseover", (e, d) => { if (d.data.region) NX.focusReg(d.data.region); })
+        .on("mouseout", () => NX.clearFocus())
+        .on("mousemove", (e, d) => {
         const row = d.data.row;
         tip(thead(d.data.name, drill ? drill + " · 城市" : d.data.region + (d.data.n ? " · " + d.data.n + " 城" : "")) +
           trow("公园绿地", fmt(d.value / 10000, 2) + " 万公顷", "k") +
@@ -1910,12 +2077,12 @@ chart("c2", {
       // 标签：只在放得下时显示
       leafG.each(function (d) {
         const wd = d.x1 - d.x0, ht = d.y1 - d.y0;
-        if (wd < 22 || ht < 13) return;
-        const name = d.data.name.replace(/市$/, "").replace(/(蒙古|维吾尔|壮族|回族|自治区)/g, "");
-        const fs = Math.min(9, Math.max(6.2, wd / 9));
+        if (wd < 15 || ht < 10) return;
+        const name = provShort(d.data.name);
+        const fs = Math.min(9, Math.max(5.4, wd / 9));
         const g1 = d3.select(this).append("text").attr("x", d.x0 + 2.5).attr("y", d.y0 + 9.5)
           .attr("font-size", fs).attr("fill", "#f2fffb").attr("pointer-events", "none")
-          .text(name.slice(0, Math.max(2, Math.floor(wd / (fs * .95)))));
+          .text(name.length > 3 && wd < fs * 3.2 ? name.slice(0, 2) : name.slice(0, Math.max(2, Math.floor(wd / (fs * .95)))));
         if (ht > 26 && wd > 34)
           d3.select(this).append("text").attr("x", d.x0 + 2.5).attr("y", d.y0 + 20)
             .attr("font-size", 6.4).attr("fill", "#dff8ee").attr("opacity", .72).attr("pointer-events", "none")
@@ -1950,7 +2117,7 @@ chart("c4", {
     gridY(g, y1, iw, 3);
 
     const bw = Math.min(46, iw / YEARS.length * .5);
-    g.selectAll("rect.bar").data(data).join("rect")
+    g.selectAll("rect.bar").data(data).join("rect").attr("class", "bar")
       .attr("x", d => x(d.y) - bw / 2).attr("width", bw)
       .attr("y", d => y1(d.pc / 10000)).attr("height", d => ih - y1(d.pc / 10000))
       .attr("rx", 2)
@@ -1970,10 +2137,12 @@ chart("c4", {
 
     // 单园面积：折线 + 面积
     const ar = d3.area().x(d => x(d.y)).y0(ih).y1(d => y2(d.avg)).curve(d3.curveMonotoneX);
-    g.append("path").datum(data).attr("d", ar).attr("fill", "#ffc65c").attr("fill-opacity", .08);
+    g.append("path").datum(data).attr("d", ar).attr("fill", "#ffc65c").attr("fill-opacity", .08)
+      .attr("pointer-events", "none");
     g.append("path").datum(data)
       .attr("d", d3.line().x(d => x(d.y)).y(d => y2(d.avg)).curve(d3.curveMonotoneX))
-      .attr("fill", "none").attr("stroke", "#ffc65c").attr("stroke-width", 1.8);
+      .attr("fill", "none").attr("stroke", "#ffc65c").attr("stroke-width", 1.8)
+      .attr("pointer-events", "none");
     g.selectAll("circle.pt").data(data).join("circle")
       .attr("cx", d => x(d.y)).attr("cy", d => y2(d.avg)).attr("r", 3)
       .attr("fill", "#0b1624").attr("stroke", "#ffc65c").attr("stroke-width", 1.6)
@@ -1993,6 +2162,22 @@ chart("c4", {
     axisLeft(gr, y2, { ticks: 3, size: 0, format: d => d.toFixed(0) });
     g.append("text").attr("x", iw + 34).attr("y", -10).attr("text-anchor", "end")
       .attr("font-size", 7).attr("fill", "#ffc65c").text("公顷 / 个");
+
+    // 整列点击热区：点柱子、点年份文字、点空白都能切到该年
+    const step = x.step ? x.step() : iw / YEARS.length;
+    const heat = g.append("g").attr("class", "cy-heat");
+    data.forEach(d => {
+      heat.append("rect")
+        .attr("x", x(d.y) - step / 2).attr("y", -8).attr("width", step).attr("height", ih + 22)
+        .attr("fill", "transparent").style("cursor", "pointer")
+        .on("mousemove", (e) => tip(thead(d.y + " 年", "点击可切到这一年 · " + d.n + " 个城市有有效值") +
+          trow("公园个数", nf0(d.pc) + " 个", "k") +
+          trow("平均单园面积", d.avg.toFixed(1) + " 公顷") +
+          trow("公园绿地", nf1(d.pc * d.avg / 10000) + " 万公顷"), e))
+        .on("mouseleave", hideTip)
+        .on("click", () => NX.setYear(d.y));
+    });
+
   }
 });
 
@@ -2035,13 +2220,19 @@ chart("r1", {
     const brushG = g.append("g").attr("class", "brush");
     const dots = g.append("g");
     const circles = dots.selectAll("circle").data(pts).join("circle")
+      .attr("data-city", d => d.city)
       .attr("cx", d => x(d.greenRate)).attr("cy", d => y(d.perCapitaW)).attr("r", d => Math.max(1.6, Math.sqrt(d.parkGreenArea) / 12))
       .attr("fill", color).attr("fill-opacity", .5).attr("stroke", "rgba(8,16,26,.7)").attr("stroke-width", .4)
       .style("cursor", "pointer")
+      .on("mouseover", (e, d) => {
+        spotlightCity(d.city, true);
+        d3.selectAll(`#p-body circle[data-city="${d.city}"]`).raise();
+      })
       .on("mousemove", (e, d) => tip(thead(d.city, d.province + " · " + (d.tier || "未分级")) +
         trow("绿地率", fmt(d.greenRate, 1) + "%") + trow("人均公园绿地", fmt(d.perCapitaW, 2) + " m²", "k") +
-        trow("公园绿地", fmt(d.parkGreenArea, 0) + " 公顷"), e))
-      .on("mouseleave", hideTip)
+        trow("公园绿地", fmt(d.parkGreenArea, 0) + " 公顷") +
+        trow("右边两图", "同一城市已同步放大", "k"), e))
+      .on("mouseleave", (e, d) => { hideTip(); spotlightCity(d.city, false); })
       .on("click", (e, d) => NX.selectCity(d.city));
 
     // 手写框选：底层透明矩形接收拖拽，避免 d3.brush 覆盖层挡住点的悬停
@@ -2125,37 +2316,52 @@ chart("r2", {
     const color = d3.scaleSequential(t => d3.interpolateRgbBasis(["#2f6fb0", "#35c8c0", "#7bf0c4", "#ffe7a3"])(t))
       .domain([3, 60]);
     g.selectAll("circle").data(pts).join("circle")
-      .attr("cx", d => x(d.parkGreenArea)).attr("cy", d => y(d.parkCount)).attr("r", 2.1)
-      .attr("fill", d => color(Math.min(d.avgParkArea, 60))).attr("fill-opacity", .6)
+      .attr("data-city", d => d.city)
+      .attr("cx", d => x(d.parkGreenArea)).attr("cy", d => y(d.parkCount))
+      .attr("r", d => state.brush && state.brush.has(d.city) ? 3.2 : 2.1)
+      .attr("fill", d => color(Math.min(d.avgParkArea, 60)))
+      .attr("fill-opacity", d => state.brush ? (state.brush.has(d.city) ? .95 : .1) : .6)
+      .attr("stroke", d => state.brush && state.brush.has(d.city) ? "#ffffff" : "none")
+      .attr("stroke-width", d => state.brush && state.brush.has(d.city) ? .8 : 0)
       .style("cursor", "pointer")
+      .on("mouseover", (e, d) => { spotlightCity(d.city, true); })
       .on("mousemove", (e, d) => tip(thead(d.city, d.province) +
         trow("公园绿地", fmt(d.parkGreenArea, 0) + " 公顷", "k") + trow("公园个数", nf0(d.parkCount) + " 个") +
-        trow("平均园面积", fmt(d.avgParkArea, 1) + " 公顷/个"), e))
-      .on("mouseleave", hideTip)
+        trow("平均园面积", fmt(d.avgParkArea, 1) + " 公顷/个") +
+        (state.brush ? trow("框选", state.brush.has(d.city) ? "在左图选区内" : "不在选区内") : ""), e))
+      .on("mouseleave", (e, d) => { hideTip(); spotlightCity(d.city, false); })
       .on("click", (e, d) => NX.selectCity(d.city));
+
+    // 顶部：框选状态
+    if (state.brush) {
+      g.append("text").attr("x", iw).attr("y", -8).attr("text-anchor", "end").attr("font-size", 8)
+        .attr("fill", "#7bf0c4").text(`左图框选 ${state.brush.size} 城已点亮 · 其余压暗`);
+    }
   }
 });
 
 /* ---------- R4 人均与各指标的相关强度 ---------- */
 chart("r4", {
   title: "谁和人均真的相关",
-  note: "横轴是各指标与人均公园绿地面积的 Pearson 相关系数（当年、缩尾口径、大城市取对数）。条形向右为正相关、向左为负相关；越长的条越值得优先干预。",
+  note: "横轴是各指标与人均公园绿地面积的 Pearson 相关系数（当年、缩尾口径、大城市取对数）。条形向右为正相关、向左为负相关；越长的条越值得优先干预。点任意一条，主屏地图立即按该指标重新着色——这是判断「换个指标，强省强市会不会换人」最快的方式。",
   draw({ svg, w, h, state }) {
-    const rows = rowsOf(state.year).filter(d => d.perCapitaW != null);
+    const poolAll = rowsOf(state.year).filter(d => d.perCapitaW != null);
+    const rows = state.brush ? poolAll.filter(d => state.brush.has(d.city)) : poolAll;
     const vars = [
-      { k: "parkGreenShare", label: "公园绿地占建成区绿地", log: false, hint: "结构：绿地里有几分是公园" },
-      { k: "avgParkArea", label: "平均单园面积", log: true, hint: "园大不大" },
-      { k: "greenRate", label: "建成区绿地率", log: false, hint: "绿够不够" },
-      { k: "greenCoverageRate", label: "绿化覆盖率", log: false, hint: "看得见的绿" },
-      { k: "parkCount", label: "公园个数", log: true, hint: "园多不多" },
-      { k: "urbanPopEst", label: "城区人口", log: true, hint: "人多人少" }
+      { k: "parkGreenShare", map: "parkShare", label: "公园绿地占建成区绿地", log: false, hint: "结构：绿地里有几分是公园" },
+      { k: "avgParkArea", map: "avgPark", label: "平均单园面积", log: true, hint: "园大不大" },
+      { k: "greenRate", map: "greenRate", label: "建成区绿地率", log: false, hint: "绿够不够" },
+      { k: "greenCoverageRate", map: "coverage", label: "绿化覆盖率", log: false, hint: "看得见的绿" },
+      { k: "parkCount", map: "parkCount", label: "公园个数", log: true, hint: "园多不多" },
+      { k: "urbanPopEst", map: "pop", label: "城区人口", log: true, hint: "人多人少" }
     ];
     const corr = k => {
       const A = [], B = [];
       rows.forEach(d => {
         let x = d[k];
+        if (x == null || !isFinite(x)) return;   // 缺值先跳过，不能先取 log（否则 null 会被当成 0.001）
         if (k === "parkCount" || k === "avgParkArea" || k === "urbanPopEst") x = Math.log10(Math.max(1e-3, x));
-        if (x != null && isFinite(x) && d.perCapitaW != null) { A.push(x); B.push(d.perCapitaW); }
+        if (d.perCapitaW != null) { A.push(x); B.push(d.perCapitaW); }
       });
       const mx = d3.mean(A), my = d3.mean(B);
       const cov = d3.sum(A, (x, i) => (x - mx) * (B[i] - my));
@@ -2176,24 +2382,46 @@ chart("r4", {
         .attr("stroke", t === 0 ? "#2a4460" : "#15243a").attr("stroke-dasharray", t === 0 ? "" : "3 4");
     });
     g.append("text").attr("x", x(0)).attr("y", -8).attr("text-anchor", "middle").attr("font-size", 7).attr("fill", "#5b6f8e").text("0 无关");
+    if (state.brush) {
+      g.append("text").attr("x", iw).attr("y", -8).attr("text-anchor", "end").attr("font-size", 8)
+        .attr("fill", rows.length >= 30 ? "#7bf0c4" : "#ffc65c")
+        .text(`只在左图框选的 ${rows.length} 城里重算 r${rows.length < 30 ? " · 样本偏少，别当结论" : " · 选区若按人均筛过，r 会被截断效应带偏"}`);
+    }
 
     data.forEach(d => {
       const cx0 = x(0), cx1 = x(d.r);
       const hh = y.bandwidth();
-      g.append("rect").attr("x", Math.min(cx0, cx1)).attr("y", y(d.k))
+      g.append("rect").datum(d).attr("class", "r4bar").attr("data-k", d.k)
+        .attr("x", Math.min(cx0, cx1)).attr("y", y(d.k))
         .attr("width", Math.abs(cx1 - cx0)).attr("height", hh).attr("rx", 2)
-        .attr("fill", d.r >= 0 ? "#35e0a1" : "#ff7a8a").attr("fill-opacity", .82)
-        .style("cursor", "default")
-        .on("mousemove", e => tip(thead(d.label, d.hint) +
-          trow("r", d.r.toFixed(3), d.r >= 0 ? "g" : "d") +
-          trow("n", nf0(d.n) + " 个城市"), e))
-        .on("mouseleave", hideTip);
+        .attr("fill", d.r >= 0 ? "#35e0a1" : "#ff7a8a")
+        .attr("fill-opacity", d.map === state.mapMetric ? 1 : .8)
+        .attr("stroke", d.map === state.mapMetric ? "#eafff7" : "none")
+        .attr("stroke-width", d.map === state.mapMetric ? 1.1 : 0);
       g.append("text").attr("x", -6).attr("y", y(d.k) + hh / 2 + 2.5).attr("text-anchor", "end")
         .attr("font-size", 7.8).attr("fill", "#c9d8f0").text(d.label);
       g.append("text").attr("x", cx1 + (d.r >= 0 ? 4 : -4)).attr("y", y(d.k) + hh / 2 + 2.5)
         .attr("text-anchor", d.r >= 0 ? "start" : "end").attr("font-size", 7.5)
         .attr("fill", d.r >= 0 ? "#7bf0c4" : "#ff9aa6").attr("pointer-events", "none")
         .text(d.r.toFixed(2));
+    });
+
+    // 整行热区：点在条上、点上、点文字都能切主屏指标
+    data.forEach(d => {
+      const hh = y.bandwidth();
+      const base = () => g.selectAll("rect.r4bar").attr("fill-opacity", b => b.map === state.mapMetric ? 1 : .8);
+      g.append("rect").attr("x", -m.l).attr("y", y(d.k)).attr("width", m.l + iw).attr("height", hh)
+        .attr("fill", "transparent").style("cursor", "pointer")
+        .on("mousemove", e => {
+          base();
+          d3.select(`rect.r4bar[data-k="${d.k}"]`).attr("fill-opacity", .98);
+          tip(thead(d.label, d.hint) +
+            trow("r", d.r.toFixed(3), d.r >= 0 ? "g" : "d") +
+            trow("n", nf0(d.n) + " 个城市") +
+            trow("点这一行", "主屏地图按「" + MAP_METRICS[d.map].label + "」着色", "k"), e);
+        })
+        .on("mouseleave", () => { base(); hideTip(); })
+        .on("click", () => NX.setMapMetric(d.map, true));
     });
 
     g.append("text").attr("x", 0).attr("y", ih + 12).attr("font-size", 7).attr("fill", "#5b6f8e").text("← 负相关");
@@ -2346,6 +2574,8 @@ chart("a1", {
 });
 
 /* ---------- CR 省际差距：泰尔指数 ---------- */
+const base0 = arr => arr[0].theil;
+
 function provDispersion() {
   return YEARS.map(y => {
     const rows = rowsOf(y).filter(d => d.perCapitaW != null && d.province !== "新疆兵团");
@@ -2379,8 +2609,18 @@ chart("cr", {
     const g = svg.append("g").attr("transform", `translate(${m.l},${m.t})`);
 
     const data = provDispersion();
+    // 聚焦某个大区时，叠加一条“区内各省的泰尔”，看差距是烧在区内还是区际
+    const rdata = state.region ? YEARS.map(yy => {
+      const rows = rowsOf(yy).filter(d => d.region === state.region && d.perCapitaW != null);
+      const grp = d3.group(rows, d => d.province);
+      const vals = Array.from(grp, ([k, v]) => d3.mean(v, d => d.perCapitaW)).filter(v => v != null && isFinite(v));
+      if (vals.length < 2) return { y: yy, v: null };
+      const mu = d3.mean(vals);
+      return { y: yy, v: d3.mean(vals, z => (z / mu) * Math.log(z / mu)) };
+    }) : null;
     const x = d3.scalePoint().domain(YEARS).range([14, iw - 14]).padding(.3);
-    const y = d3.scaleLinear().domain([0, d3.max(data, d => d.theil) * 1.18]).range([ih, 0]);
+    const yTop = Math.max(d3.max(data, d => d.theil), rdata ? d3.max(rdata, d => d.v || 0) : 0);
+    const y = d3.scaleLinear().domain([0, yTop * 1.18]).range([ih, 0]);
 
     gridY(g, y, iw, 3);
     axisBottom(g.append("g").attr("transform", `translate(0,${ih})`), x, { ticks: YEARS.length, format: d => d + "" });
@@ -2400,6 +2640,21 @@ chart("cr", {
     g.append("path").datum(data)
       .attr("d", d3.line().x(d => x(d.y)).y(d => y(d.theil)).curve(d3.curveMonotoneX))
       .attr("fill", "none").attr("stroke", "#35e0a1").attr("stroke-width", 2);
+
+    if (rdata) {
+      const rp = rdata.filter(d => d.v != null);
+      g.append("path").datum(rp)
+        .attr("d", d3.line().x(d => x(d.y)).y(d => y(d.v)).curve(d3.curveMonotoneX))
+        .attr("fill", "none").attr("stroke", "#dbe8fb")
+        .attr("stroke-width", 1.8).attr("stroke-dasharray", "6 3").attr("opacity", .95);
+      const y0 = rp[0].v, y1 = rp[rp.length - 1].v;
+      const t0 = data[0].theil, t1 = data[data.length - 1].theil;
+      const pct = (a, b) => (b >= a ? "+" : "−") + Math.abs((b / a - 1) * 100).toFixed(0) + "%";
+      g.append("text").attr("x", 2).attr("y", 9).attr("font-size", 7.6).attr("fill", "#dbe8fb")
+        .text(`${state.region}区内（虚线）${y0.toFixed(4)} → ${y1.toFixed(4)}，${pct(y0, y1)}`);
+      g.append("text").attr("x", 2).attr("y", 20).attr("font-size", 7.6).attr("fill", "#7bf0c4")
+        .text(`全国（实线）${t0.toFixed(4)} → ${t1.toFixed(4)}，${pct(t0, t1)}`);
+    }
 
     data.forEach(d => {
       const up = d.theil >= base;
